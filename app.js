@@ -1,0 +1,551 @@
+/* ToolA QR label generator — SN rule must match ToolA_SN_WebApp parseSN():
+   16 chars, no comma, last 5 chars digits (fixture serial). */
+'use strict';
+
+const LS_CFG = 'toola_qrlabel_cfg';
+const LS_HIST = 'toola_qrlabel_hist';
+const LS_PRINTED = 'toola_qrlabel_printed';
+const MAX_COUNT = 500;
+
+const DEFAULTS = {
+  company: 'ENDEX', url: 'www.endex.com.tw', pn: 'MVS15-NCL-PX-01', volt: '48V', amp: '10A',
+  lines: 'Model: {PN}\nRated Voltage: {V}\nMax Current: {A}\nNO: {NO}',
+  code: 'MVS15', date: '', start: 1, count: 10,
+  snTpl: '{P}{YYMMDD}{SEQ5}', noTpl: '{YYYYMMDD}-{SEQ3}', qrTpl: 'SN={SN};PN={PN};NO={NO}',
+  w: 50, h: 25, qrmm: 18, pt: 6.5, ecl: 'M', mode: 'roll', margin: 8, gap: 2,
+  snUnder: false, border: false, qrOnly: false,
+  logoMode: 'none', logoH: 4, qrLogo: false, qrLogoPct: 22, qrLogoSrc: 'icon',
+};
+const LS_LOGO = 'toola_qrlabel_logo';
+const LOGO_MAX_PX = 800;        // longest side after downscale
+const LOGO_MAX_FILE = 5 << 20;  // 5 MB upload limit
+const FIELDS = Object.keys(DEFAULTS);
+
+const $ = id => document.getElementById(id);
+function loadJSON(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch (e) { return d; } }
+function saveJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage off */ } }
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function today() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+
+let cfg = Object.assign({}, DEFAULTS, loadJSON(LS_CFG, {}));
+if (!cfg.date) cfg.date = today();
+let hist = loadJSON(LS_HIST, []);
+let printed = new Set(loadJSON(LS_PRINTED, []));
+let items = [];
+let logo = (() => { try { return localStorage.getItem(LS_LOGO) || ''; } catch (e) { return ''; } })();
+
+/* ---------- logo ---------- */
+let logoAR = 1; // logo width / height, needed to size the QR center box
+function measureLogo() {
+  if (!logo) return;
+  const im = new Image();
+  im.onload = () => { const ar = (im.naturalWidth || 1) / (im.naturalHeight || 1); if (ar !== logoAR) { logoAR = ar; if (cfg.qrLogo) render(); } };
+  im.src = logo;
+}
+function showLogo() {
+  measureLogo();
+  $('logoPrev').innerHTML = logo ? `<img src="${logo}" alt="logo">` : '無 Logo';
+  $('btnLogoClear').style.display = logo ? '' : 'none';
+}
+function setLogo(dataUrl) {
+  logo = dataUrl;
+  try { if (logo) localStorage.setItem(LS_LOGO, logo); else localStorage.removeItem(LS_LOGO); }
+  catch (e) { alert('Logo 太大，無法保存到瀏覽器（本次仍可使用）。請改用較小的圖片。'); }
+  if (logo && $('logoMode').value === 'none') $('logoMode').value = 'replace';
+  if (!logo) $('logoMode').value = 'none';
+  showLogo(); render();
+}
+/* ---------- square icon for the QR center (separate from header logo) ---------- */
+const LS_ICON = 'toola_qrlabel_qricon';
+let qrIcon = (() => { try { return localStorage.getItem(LS_ICON) || ''; } catch (e) { return ''; } })();
+let iconAR = 1;
+function showIcon() {
+  if (qrIcon) {
+    const im = new Image();
+    im.onload = () => { const ar = (im.naturalWidth || 1) / (im.naturalHeight || 1); if (ar !== iconAR) { iconAR = ar; if (cfg.qrLogo) render(); } };
+    im.src = qrIcon;
+  }
+  $('iconPrev').innerHTML = qrIcon ? `<img src="${qrIcon}" alt="icon">` : '無圖示';
+  $('btnIconClear').style.display = qrIcon ? '' : 'none';
+}
+function setIcon(dataUrl) {
+  qrIcon = dataUrl;
+  try { if (qrIcon) localStorage.setItem(LS_ICON, qrIcon); else localStorage.removeItem(LS_ICON); }
+  catch (e) { alert('圖示太大，無法保存到瀏覽器（本次仍可使用）。請改用較小的圖片。'); }
+  if (qrIcon) { $('qrLogoSrc').value = 'icon'; $('qrLogo').checked = true; }
+  showIcon(); render();
+}
+// image used in the QR center: preferred source first, the other as fallback
+function qrCenterImg() {
+  const I = qrIcon ? { src: qrIcon, ar: iconAR, name: '方形圖示' } : null;
+  const L = logo ? { src: logo, ar: logoAR, name: '標籤 Logo' } : null;
+  return cfg.qrLogoSrc === 'logo' ? (L || I) : (I || L);
+}
+
+function loadLogoFile(file, done = setLogo) {
+  if (!file) return;
+  if (!/^image\//.test(file.type)) { alert('請選擇圖片檔（PNG / JPG / SVG …）'); return; }
+  if (file.size > LOGO_MAX_FILE) { alert('圖片超過 5 MB，請先縮小。'); return; }
+  const rd = new FileReader();
+  rd.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      // downscale to keep localStorage small; keep transparency (PNG)
+      let w = img.naturalWidth || 400, h = img.naturalHeight || 200;
+      const k = Math.min(1, LOGO_MAX_PX / Math.max(w, h));
+      w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+      cv.getContext('2d').drawImage(img, 0, 0, w, h);
+      done(cv.toDataURL('image/png'));
+    };
+    img.onerror = () => alert('無法讀取這張圖片。');
+    img.src = rd.result;
+  };
+  rd.readAsDataURL(file);
+}
+
+/* ---------- config <-> form ---------- */
+function toForm() {
+  for (const k of FIELDS) {
+    const el = $(k);
+    if (el.type === 'checkbox') el.checked = !!cfg[k]; else el.value = cfg[k];
+  }
+}
+function fromForm() {
+  for (const k of FIELDS) {
+    const el = $(k);
+    if (el.type === 'checkbox') cfg[k] = el.checked;
+    else if (el.type === 'number') cfg[k] = el.value === '' ? DEFAULTS[k] : Number(el.value);
+    else cfg[k] = el.value;
+  }
+  saveJSON(LS_CFG, cfg);
+}
+
+/* ---------- label size presets ---------- */
+const LS_PRESETS = 'toola_qrlabel_presets';
+const BUILTIN_PRESETS = [
+  { name: '50 × 25 mm（文字＋QR）', w: 50, h: 25, qrmm: 18, pt: 6.5, qrOnly: false },
+  { name: '40 × 30 mm（文字＋QR）', w: 40, h: 30, qrmm: 16, pt: 6, qrOnly: false },
+  { name: '60 × 40 mm（文字＋QR）', w: 60, h: 40, qrmm: 26, pt: 8.5, qrOnly: false },
+  { name: '70 × 50 mm（文字＋QR）', w: 70, h: 50, qrmm: 32, pt: 10, qrOnly: false },
+  { name: '100 × 50 mm（文字＋QR）', w: 100, h: 50, qrmm: 40, pt: 12, qrOnly: false },
+  { name: '30 × 20 mm（文字＋QR）', w: 30, h: 20, qrmm: 14, pt: 4.5, qrOnly: false },
+  { name: '25 × 25 mm（只 QR）', w: 25, h: 25, qrmm: 22, pt: 5, qrOnly: true },
+  { name: '20 × 20 mm（只 QR）', w: 20, h: 20, qrmm: 17, pt: 5, qrOnly: true },
+  { name: '15 × 15 mm（只 QR）', w: 15, h: 15, qrmm: 13, pt: 4, qrOnly: true },
+];
+let userPresets = loadJSON(LS_PRESETS, []);
+const allPresets = () => BUILTIN_PRESETS.concat(userPresets);
+
+function fillPresetSelect() {
+  const opt = (p, i, tag) => `<option value="${i}">${esc(tag + p.name)}</option>`;
+  $('sizePreset').innerHTML = '<option value="">自訂（直接改下方寬高）</option>' +
+    `<optgroup label="常見尺寸">${BUILTIN_PRESETS.map((p, i) => opt(p, i, '')).join('')}</optgroup>` +
+    (userPresets.length ? `<optgroup label="我的常用尺寸">${userPresets.map((p, i) => opt(p, BUILTIN_PRESETS.length + i, '★ ')).join('')}</optgroup>` : '');
+}
+// select the preset matching the current form values, else "custom"
+function syncPreset() {
+  const i = allPresets().findIndex(p => p.w === cfg.w && p.h === cfg.h && p.qrmm === cfg.qrmm && p.pt === cfg.pt && p.qrOnly === !!cfg.qrOnly);
+  $('sizePreset').value = i < 0 ? '' : String(i);
+  $('btnDelPreset').style.display = i >= BUILTIN_PRESETS.length ? '' : 'none';
+}
+function applyPreset() {
+  const p = allPresets()[Number($('sizePreset').value)];
+  if (!p || $('sizePreset').value === '') return;
+  $('w').value = p.w; $('h').value = p.h; $('qrmm').value = p.qrmm; $('pt').value = p.pt; $('qrOnly').checked = p.qrOnly;
+}
+function savePreset() {
+  fromForm();
+  const def = `${cfg.w} × ${cfg.h} mm${cfg.qrOnly ? '（只 QR）' : ''}`;
+  const name = prompt('常用尺寸名稱（例如：客戶A 銘牌）', def);
+  if (!name) return;
+  userPresets = userPresets.filter(p => p.name !== name.trim());
+  userPresets.push({ name: name.trim(), w: cfg.w, h: cfg.h, qrmm: cfg.qrmm, pt: cfg.pt, qrOnly: !!cfg.qrOnly });
+  saveJSON(LS_PRESETS, userPresets);
+  fillPresetSelect(); syncPreset();
+}
+function delPreset() {
+  const i = Number($('sizePreset').value) - BUILTIN_PRESETS.length;
+  if (i < 0 || !userPresets[i] || !confirm(`刪除常用尺寸「${userPresets[i].name}」？`)) return;
+  userPresets.splice(i, 1);
+  saveJSON(LS_PRESETS, userPresets);
+  fillPresetSelect(); syncPreset();
+}
+
+/* ---------- template ---------- */
+function fill(tpl, v, seq) {
+  return tpl.replace(/\{([A-Z]+?)(\d*)\}/g, (m, k, n) => {
+    if (k === 'SEQ') return n ? String(seq).padStart(Number(n), '0') : String(seq);
+    return (k + n) in v ? v[k + n] : m;
+  });
+}
+function dateVars(ds) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ds || '') || [null, '0000', '00', '00'];
+  const [, Y, M, D] = m;
+  return { YYYY: Y, YY: Y.slice(2), MM: M, DD: D, YYMMDD: Y.slice(2) + M + D, YYYYMMDD: Y + M + D };
+}
+function checkSN(sn) {
+  if (sn.length !== 16) return `SN 長度 ${sn.length} 字，需要 16 字`;
+  if (!/^[\x20-\x2B\x2D-\x7E]{11}\d{5}$/.test(sn)) return 'SN 須為英數字（不可有逗號），最後 5 碼為數字';
+  return null;
+}
+
+function build() {
+  const base = Object.assign({ P: cfg.code, PN: cfg.pn, V: cfg.volt, A: cfg.amp }, dateVars(cfg.date));
+  const count = Math.max(1, Math.min(MAX_COUNT, Math.floor(cfg.count) || 1));
+  const start = Math.max(0, Math.floor(cfg.start) || 0);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const seq = start + i;
+    const v = Object.assign({}, base);
+    v.SN = fill(cfg.snTpl, v, seq);
+    v.NO = fill(cfg.noTpl, v, seq);
+    const qr = fill(cfg.qrTpl, v, seq);
+    const errs = [];
+    const e = checkSN(v.SN); if (e) errs.push(e);
+    if (seq > 99999) errs.push('流水號超過 99999');
+    if (/\{[A-Z]+\d*\}/.test(v.SN + v.NO + qr)) errs.push('樣板有不認得的變數');
+    if (!qr.includes(v.SN)) errs.push('QR 內容沒有包含 SN');
+    out.push({ seq, sn: v.SN, no: v.NO, qr, lines: cfg.lines.split(/\r?\n/).map(l => fill(l, v, seq)), errs });
+  }
+  return out;
+}
+
+/* ---------- QR ---------- */
+qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
+const QUIET = 2; // modules of quiet zone drawn inside the SVG
+function qrSvg(text, mm) {
+  const q = qrcode(0, cfg.ecl);
+  q.addData(text, 'Byte');
+  q.make();
+  const n = q.getModuleCount(), size = n + QUIET * 2;
+  // center logo: clear a module-aligned box (relies on error correction to recover it)
+  let box = null, img = '';
+  const ci = cfg.qrLogo ? qrCenterImg() : null;
+  if (ci) {
+    const fit = (v) => { let k = Math.max(3, Math.round(v)); if ((n - k) % 2) k++; return Math.min(k, n - 16); };
+    const s = n * cfg.qrLogoPct / 100, ar = ci.ar;
+    const bw = fit(ar >= 1 ? s : s * ar), bh = fit(ar >= 1 ? s / ar : s);
+    box = { c0: (n - bw) / 2, r0: (n - bh) / 2, bw, bh };
+    const pad = 0.6;
+    img = `<image href="${ci.src}" x="${box.c0 + QUIET + pad}" y="${box.r0 + QUIET + pad}" width="${bw - 2 * pad}" height="${bh - 2 * pad}" preserveAspectRatio="xMidYMid meet"/>`;
+  }
+  const inBox = (r, c) => box && r >= box.r0 && r < box.r0 + box.bh && c >= box.c0 && c < box.c0 + box.bw;
+  let d = '';
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c) && !inBox(r, c)) d += `M${c + QUIET} ${r + QUIET}h1v1h-1z`;
+  const cover = box ? box.bw * box.bh / (n * n) : 0;
+  return { n, cover, svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${mm}mm" height="${mm}mm" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#fff"/><path d="${d}" fill="#000"/>${img}</svg>` };
+}
+
+/* ---------- render ---------- */
+function headerHtml() {
+  const useLogo = logo && cfg.logoMode !== 'none';
+  const img = useLogo ? `<img src="${logo}" alt="" style="height:${cfg.logoH}mm">` : '';
+  const co = !useLogo || cfg.logoMode === 'both' ? `<span class="co">${esc(cfg.company)}</span>` : '';
+  return `<div class="hd${useLogo ? ' haslogo' : ''}"><span class="brand">${img}${co}</span><span class="url">${esc(cfg.url)}</span></div>`;
+}
+function labelHtml(it) {
+  let qr = { n: 0, svg: '<div style="color:#c62828">QR 錯誤</div>' };
+  try { qr = qrSvg(it.qr, cfg.qrmm); } catch (e) { it.errs.push('QR 內容太長，放不進 QR code'); }
+  it.modules = qr.n; it.cover = qr.cover || 0;
+  const cls = ['label', it.errs.length ? 'bad' : '', cfg.border ? 'bordered' : '', cfg.qrOnly ? 'qronly' : ''].join(' ');
+  const qrBox = `<div class="qr">${qr.svg}${cfg.snUnder ? `<div class="snu">${esc(it.sn)}</div>` : ''}</div>`;
+  if (cfg.qrOnly) return `<div class="${cls}" style="width:${cfg.w}mm;height:${cfg.h}mm;font-size:${cfg.pt}pt" title="${esc(it.qr)}">${qrBox}</div>`;
+  return `<div class="${cls}" style="width:${cfg.w}mm;height:${cfg.h}mm;font-size:${cfg.pt}pt" title="${esc(it.qr)}">
+<div class="txt">${headerHtml()}
+${it.lines.map(l => `<div class="ln">${esc(l)}</div>`).join('')}</div>
+<div class="qr">${qr.svg}${cfg.snUnder ? `<div class="snu">${esc(it.sn)}</div>` : ''}</div></div>`;
+}
+
+function render() {
+  // center logo needs high error correction
+  if ($('qrLogo').checked && ($('ecl').value === 'L' || $('ecl').value === 'M')) $('ecl').value = 'H';
+  document.querySelectorAll('.qrlogo-only').forEach(e => { e.style.display = $('qrLogo').checked ? '' : 'none'; });
+  fromForm();
+  items = build();
+  const sheet = $('sheet');
+  const htmls = items.map(labelHtml);
+  sheet.className = cfg.mode;
+  document.querySelectorAll('.a4only').forEach(e => { e.style.display = cfg.mode === 'a4' ? '' : 'none'; });
+
+  if (cfg.mode === 'a4') {
+    const cols = Math.max(1, Math.floor((210 - 2 * cfg.margin + cfg.gap) / (cfg.w + cfg.gap)));
+    const rows = Math.max(1, Math.floor((297 - 2 * cfg.margin + cfg.gap) / (cfg.h + cfg.gap)));
+    const per = cols * rows, pages = [];
+    for (let i = 0; i < htmls.length; i += per) {
+      pages.push(`<div class="page" style="display:grid;grid-template-columns:repeat(${cols},${cfg.w}mm);gap:${cfg.gap}mm;align-content:start">${htmls.slice(i, i + per).join('')}</div>`);
+    }
+    sheet.innerHTML = pages.join('');
+    $('pageStyle').textContent = `@page{size:A4;margin:${cfg.margin}mm}
+@media print{#sheet .page{break-after:page;page-break-after:always}#sheet .page:last-child{break-after:auto;page-break-after:auto}}
+@media screen{#sheet .page{background:#fff;padding:${cfg.margin}mm;width:210mm;min-height:297mm;box-shadow:0 1px 4px rgba(0,0,0,.3)}}`;
+    $('info').textContent = `A4 每頁 ${cols} × ${rows} = ${per} 張，共 ${pages.length} 頁`;
+  } else {
+    sheet.innerHTML = htmls.join('');
+    $('pageStyle').textContent = `@page{size:${cfg.w}mm ${cfg.h}mm;margin:0}`;
+    $('info').textContent = `標籤機：紙張尺寸設 ${cfg.w} × ${cfg.h} mm，邊界 0，縮放 100%`;
+  }
+
+  fitText();
+  syncPreset();
+  tplDirty();
+  // logo <img> has no width until decoded: refit once images are ready
+  const imgs = [...sheet.querySelectorAll('.brand img')];
+  if (imgs.length) Promise.all(imgs.map(i => i.decode().catch(() => {}))).then(() => fitText(true));
+
+  // module size check (phone camera / 2D imager need roughly >= 0.25 mm)
+  const maxMod = Math.max(0, ...items.map(i => i.modules || 0));
+  if (maxMod) {
+    const mod = cfg.qrmm / (maxMod + QUIET * 2);
+    const info = $('info');
+    info.textContent += `｜QR ${maxMod}×${maxMod} 模組，每格 ${mod.toFixed(2)} mm`;
+    info.className = 'hint' + (mod < 0.25 ? ' warn' : '');
+    if (mod < 0.25) info.textContent += '（太小，建議加大 QR 或縮短內容）';
+  }
+  if (cfg.qrLogo) {
+    const inf = $('info');
+    const ci = qrCenterImg();
+    if (!ci) { inf.textContent += '｜QR 中間 Logo：請先上傳方形圖示或 Logo'; inf.className = 'hint warn'; }
+    else {
+      const cov = Math.max(0, ...items.map(i => i.cover || 0));
+      const lim = cfg.ecl === 'H' ? 0.09 : 0.05;   // keep well under the EC budget (H≈30%, Q≈25% codewords)
+      const fb = (cfg.qrLogoSrc === 'icon') !== (ci.src === qrIcon) ? '（指定的圖片未上傳，暫用另一張）' : '';
+      inf.textContent += `｜中間用${ci.name}${fb}，蓋住 ${(cov * 100).toFixed(1)}% 面積`;
+      if (ci.ar > 1.6 || ci.ar < 0.6) inf.textContent += '｜圖片不是方形，中間會很小';
+      if (cov > lim) { inf.textContent += '（太大，可能掃不到，請調小）'; inf.className = 'hint warn'; }
+    }
+  }
+  const room = cfg.qrOnly ? Math.min(cfg.w, cfg.h) - (cfg.snUnder ? 2.5 : 0) : cfg.h - 2;
+  if (cfg.qrmm > room) { $('info').textContent += '｜QR 比標籤高'; $('info').className = 'hint warn'; }
+
+  const bad = items.filter(i => i.errs.length);
+  const dup = items.filter(i => printed.has(i.sn));
+  const first = items[0], last = items[items.length - 1];
+  $('summary').innerHTML = `共 ${items.length} 張｜SN ${esc(first.sn)} ～ ${esc(last.sn)}｜NO ${esc(first.no)} ～ ${esc(last.no)}　` +
+    (bad.length ? `<span class="bad">${bad.length} 張有錯誤</span>` : '<span class="ok">格式正確</span>') +
+    (dup.length ? `　<span class="bad">${dup.length} 張已列印過</span>` : '');
+  const errs = [];
+  for (const i of bad.slice(0, 20)) errs.push(`#${i.seq} ${i.sn}：${i.errs.join('、')}`);
+  if (dup.length) errs.push(`已列印過：${dup.slice(0, 10).map(i => i.sn).join('、')}${dup.length > 10 ? ' …' : ''}`);
+  $('errors').innerHTML = errs.map(e => `<li>${esc(e)}</li>`).join('');
+}
+
+/* shrink a label's text block until every line fits (width and height) */
+function fitText(late) {
+  let shrunk = 0;
+  document.querySelectorAll('#sheet .label .txt').forEach(t => {
+    let scale = 1;
+    for (let k = 0; k < 12; k++) {
+      const over = [...t.querySelectorAll('.ln')].some(e => e.scrollWidth > e.clientWidth + 0.5) ||
+        t.scrollHeight > t.parentElement.clientHeight;
+      if (!over) break;
+      scale *= 0.94;
+      t.style.fontSize = (scale * 100).toFixed(1) + '%';
+    }
+    // header URL shrinks on its own so a wide logo does not shrink the body text
+    const u = t.querySelector('.hd .url');
+    if (u) {
+      let us = 1;
+      u.style.fontSize = '';
+      while (u.scrollWidth > u.clientWidth + 0.5 && us > 0.45) { us *= 0.92; u.style.fontSize = (0.8 * us).toFixed(3) + 'em'; }
+      if (us < 1) shrunk++;
+    }
+    if (scale < 1) shrunk++;
+  });
+  const info = $('info');
+  const add = s => { if (!info.textContent.includes(s)) info.textContent += s; };
+  if (shrunk) add('｜文字過長，已自動縮小');
+  const lg = document.querySelector('#sheet .label .brand img');
+  if (lg && late && lg.offsetWidth > lg.closest('.txt').clientWidth * 0.75) {
+    add('｜Logo 太寬，請調小 Logo 高度'); info.className = 'hint warn';
+  }
+}
+
+/* ---------- label templates (all label settings + logo + icon; not the batch fields) ---------- */
+const LS_TPL = 'toola_qrlabel_templates';
+const LS_TPL_CUR = 'toola_qrlabel_tplcur';
+const BATCH_FIELDS = ['start', 'count', 'date'];
+const TPL_FIELDS = FIELDS.filter(k => !BATCH_FIELDS.includes(k));
+let templates = loadJSON(LS_TPL, []);
+let tplCur = (() => { try { return localStorage.getItem(LS_TPL_CUR) || ''; } catch (e) { return ''; } })();
+
+function makeTemplate(name) {
+  fromForm();
+  const c = {};
+  for (const k of TPL_FIELDS) c[k] = cfg[k];
+  return { app: 'ToolA_QR_Label', version: 1, name, savedAt: new Date().toISOString(), cfg: c, logo, qrIcon };
+}
+function validTemplate(t) {
+  return t && t.app === 'ToolA_QR_Label' && typeof t.cfg === 'object' && t.cfg !== null;
+}
+function fillTplSelect() {
+  $('tplSel').innerHTML = templates.length
+    ? templates.map((t, i) => `<option value="${i}">${esc(t.name)}</option>`).join('')
+    : '<option value="">（尚無範本）</option>';
+  const i = templates.findIndex(t => t.name === tplCur);
+  if (i >= 0) $('tplSel').value = String(i);
+  const has = templates.length > 0;
+  $('btnTplLoad').disabled = $('btnTplDel').disabled = !has;
+  tplDirty();
+}
+// show whether the form still matches the current template
+function tplDirty() {
+  const t = templates.find(x => x.name === tplCur);
+  let s = '';
+  if (t) {
+    const same = TPL_FIELDS.every(k => !(k in t.cfg) || t.cfg[k] === cfg[k]) && (t.logo || '') === logo && (t.qrIcon || '') === qrIcon;
+    s = `目前：${tplCur}${same ? '' : '（已修改，尚未存檔）'}`;
+  }
+  $('tplCur').textContent = s;
+}
+function setTplCur(name) {
+  tplCur = name;
+  try { localStorage.setItem(LS_TPL_CUR, name); } catch (e) { /* ignore */ }
+  fillTplSelect();
+}
+function saveTemplates() {
+  try { localStorage.setItem(LS_TPL, JSON.stringify(templates)); return true; }
+  catch (e) { alert('瀏覽器空間不足，範本沒有存入清單。\n可改用「匯出範本檔」存成檔案，或刪除舊範本、改用較小的 Logo。'); return false; }
+}
+function applyTemplate(t) {
+  for (const k of TPL_FIELDS) if (k in t.cfg) cfg[k] = t.cfg[k];   // batch fields (start/count/date) kept
+  logo = t.logo || ''; qrIcon = t.qrIcon || '';
+  try {
+    if (logo) localStorage.setItem(LS_LOGO, logo); else localStorage.removeItem(LS_LOGO);
+    if (qrIcon) localStorage.setItem(LS_ICON, qrIcon); else localStorage.removeItem(LS_ICON);
+  } catch (e) { /* still usable this session */ }
+  toForm(); showLogo(); showIcon();
+  setTplCur(t.name);
+  render();
+}
+function tplSaveAs() {
+  const name = (prompt('範本名稱（例如：MVS15 50×25 銘牌）', tplCur || cfg.pn) || '').trim();
+  if (!name) return;
+  const i = templates.findIndex(t => t.name === name);
+  if (i >= 0 && !confirm(`範本「${name}」已存在，要覆蓋嗎？`)) return;
+  const t = makeTemplate(name);
+  const backup = templates.slice();
+  if (i >= 0) templates[i] = t; else templates.push(t);
+  if (!saveTemplates()) { templates = backup; return; }
+  setTplCur(name);
+}
+function tplLoad() {
+  const t = templates[Number($('tplSel').value)];
+  if (t) applyTemplate(t);
+}
+function tplDelete() {
+  const i = Number($('tplSel').value), t = templates[i];
+  if (!t || !confirm(`刪除範本「${t.name}」？`)) return;
+  templates.splice(i, 1); saveTemplates();
+  if (tplCur === t.name) setTplCur(''); else fillTplSelect();
+}
+function tplExport() {
+  const name = tplCur || cfg.pn || '標籤範本';
+  const t = makeTemplate(name);
+  const blob = new Blob([JSON.stringify(t, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `標籤範本_${name.replace(/[\\/:*?"<>|]/g, '_')}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function tplImport(file) {
+  if (!file) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    let t;
+    try { t = JSON.parse(rd.result); } catch (e) { alert('不是有效的範本檔（JSON 格式錯誤）。'); return; }
+    if (!validTemplate(t)) { alert('這個檔案不是 QR 標籤範本。'); return; }
+    t.name = String(t.name || file.name.replace(/\.json$/i, '')).trim();
+    const i = templates.findIndex(x => x.name === t.name);
+    if (i < 0 || confirm(`清單中已有範本「${t.name}」，要用匯入的檔案覆蓋嗎？\n（按取消則只套用、不覆蓋清單）`)) {
+      const backup = templates.slice();
+      if (i >= 0) templates[i] = t; else templates.push(t);
+      if (!saveTemplates()) templates = backup;
+    }
+    applyTemplate(t);
+  };
+  rd.readAsText(file, 'utf-8');
+}
+
+/* ---------- history ---------- */
+function renderHist() {
+  $('hist').innerHTML = hist.slice().reverse().slice(0, 200).map(h =>
+    `<tr><td>${esc(h.time)}</td><td>${esc(h.pn)}</td><td class="mono">${esc(h.first)} ～ ${esc(h.last)}</td><td>${h.count}</td></tr>`).join('');
+}
+function recordBatch() {
+  const t = new Date();
+  hist.push({ time: t.toLocaleString('zh-TW', { hour12: false }), pn: cfg.pn, first: items[0].sn, last: items[items.length - 1].sn, count: items.length });
+  if (hist.length > 2000) hist = hist.slice(-2000);
+  items.forEach(i => printed.add(i.sn));
+  let arr = [...printed]; if (arr.length > 100000) { arr = arr.slice(-100000); printed = new Set(arr); }
+  saveJSON(LS_HIST, hist); saveJSON(LS_PRINTED, arr);
+  renderHist();
+}
+function nextBatch() {
+  $('start').value = items[items.length - 1].seq + 1;
+  render();
+}
+
+/* ---------- actions ---------- */
+let printing = false;
+function doPrint() {
+  render();
+  const bad = items.filter(i => i.errs.length);
+  if (bad.length) { alert(`有 ${bad.length} 張標籤格式錯誤（紅框），請修正後再列印。`); return; }
+  const dup = items.filter(i => printed.has(i.sn));
+  if (dup.length && !confirm(`其中 ${dup.length} 張 SN 已經列印過（例如 ${dup[0].sn}）。\n確定要重印？`)) return;
+  printing = true;
+  window.print();
+}
+window.addEventListener('afterprint', () => {
+  if (!printing) return;
+  printing = false;
+  setTimeout(() => {
+    if (confirm(`列印完成了嗎？\n按「確定」記錄這批（${items[0].sn} ～ ${items[items.length - 1].sn}），並把起始流水號推進到 ${items[items.length - 1].seq + 1}。\n按「取消」則不記錄。`)) {
+      recordBatch(); nextBatch();
+    }
+  }, 50);
+});
+
+function exportCsv() {
+  render();
+  const q = s => `"${String(s).replace(/"/g, '""')}"`;
+  const rows = [['流水號', 'SN', 'NO', '型號', 'QR內容', '檢查'].map(q).join(',')];
+  for (const i of items) rows.push([i.seq, i.sn, i.no, cfg.pn, i.qr, i.errs.join(' / ') || 'OK'].map(q).join(','));
+  const blob = new Blob(['﻿' + rows.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `QR標籤_${items[0].sn}_${items.length}張.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+toForm();
+if (!logo) $('logoMode').value = cfg.logoMode = 'none';
+showLogo();
+$('logoFile').addEventListener('change', e => { loadLogoFile(e.target.files[0]); e.target.value = ''; });
+$('btnLogoClear').onclick = () => setLogo('');
+showIcon();
+$('iconFile').addEventListener('change', e => { loadLogoFile(e.target.files[0], setIcon); e.target.value = ''; });
+$('btnIconClear').onclick = () => setIcon('');
+fillTplSelect();
+$('btnTplLoad').onclick = tplLoad;
+$('btnTplSave').onclick = tplSaveAs;
+$('btnTplDel').onclick = tplDelete;
+$('btnTplExport').onclick = tplExport;
+$('tplFile').addEventListener('change', e => { tplImport(e.target.files[0]); e.target.value = ''; });
+fillPresetSelect();
+$('sizePreset').addEventListener('input', applyPreset);   // must run before the generic render listener
+$('btnSavePreset').onclick = savePreset;
+$('btnDelPreset').onclick = delPreset;
+document.querySelectorAll('main input, main select, main textarea').forEach(el => el.addEventListener('input', render));
+$('btnPrint').onclick = doPrint;
+$('btnCsv').onclick = exportCsv;
+$('btnNext').onclick = nextBatch;
+$('btnClearHist').onclick = () => {
+  if (!confirm('清除列印紀錄與「已列印過」名單？')) return;
+  hist = []; printed = new Set(); saveJSON(LS_HIST, hist); saveJSON(LS_PRINTED, []); renderHist(); render();
+};
+render();
+renderHist();

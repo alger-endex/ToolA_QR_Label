@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QR 標籤產生</title>
+<link rel="stylesheet" href="style.css">
+<style id="pageStyle"></style>
+</head>
+<body>
+<header class="top no-print">
+  <h1>QR 標籤產生 <small>Tool A SN 標籤</small></h1>
+  <div class="actions">
+    <button id="btnPrint" class="primary">列印</button>
+    <button id="btnCsv">匯出 CSV</button>
+    <button id="btnNext">下一批</button>
+  </div>
+</header>
+
+<section class="tplbar no-print">
+  <span class="tpl-h">標籤範本</span>
+  <select id="tplSel"></select>
+  <button id="btnTplLoad">載入</button>
+  <button id="btnTplSave">存為範本</button>
+  <button id="btnTplDel">刪除</button>
+  <span class="sep"></span>
+  <button id="btnTplExport">匯出範本檔</button>
+  <label class="filebtn">匯入範本檔<input id="tplFile" type="file" accept=".json,application/json"></label>
+  <span id="tplCur" class="hint"></span>
+</section>
+
+<main class="layout no-print">
+  <section class="panel">
+    <h2>標籤文字</h2>
+    <div class="logo-box">
+      <div class="logo-prev" id="logoPrev">無 Logo</div>
+      <div class="logo-ctl">
+        <label class="filebtn">上傳 Logo 圖片<input id="logoFile" type="file" accept="image/png,image/jpeg,image/svg+xml,image/gif,image/webp,image/bmp"></label>
+        <button id="btnLogoClear" class="small">移除</button>
+      </div>
+    </div>
+    <div class="row2">
+      <label>Logo 顯示
+        <select id="logoMode">
+          <option value="none">不使用</option>
+          <option value="replace">取代公司文字</option>
+          <option value="both">Logo＋公司文字</option>
+        </select>
+      </label>
+      <label>Logo 高度 mm<input id="logoH" type="number" step="0.5" min="1"></label>
+    </div>
+    <label>公司<input id="company"></label>
+    <label>網址<input id="url"></label>
+    <label>型號 PN<input id="pn"></label>
+    <div class="row2">
+      <label>額定電壓 V<input id="volt"></label>
+      <label>最大電流 A<input id="amp"></label>
+    </div>
+    <label>內文（每行一列，可用變數）<textarea id="lines" rows="4"></textarea></label>
+  </section>
+
+  <section class="panel">
+    <h2>SN 與流水號</h2>
+    <div class="row2">
+      <label>型號代碼 {P}<input id="code"></label>
+      <label>生產日期<input id="date" type="date"></label>
+    </div>
+    <div class="row2">
+      <label>起始流水號<input id="start" type="number" min="1" max="99999"></label>
+      <label>張數<input id="count" type="number" min="1" max="500"></label>
+    </div>
+    <label>SN 樣板（16 碼，最後 5 碼為數字）<input id="snTpl" class="mono"></label>
+    <label>標籤 NO 樣板<input id="noTpl" class="mono"></label>
+    <label>QR 內容樣板<input id="qrTpl" class="mono"></label>
+    <p class="hint">變數：{P} 型號代碼、{PN} 型號、{V} {A}、{YYYY} {YY} {MM} {DD} {YYMMDD} {YYYYMMDD}、{SEQ5} 流水號補零到 5 碼（{SEQ3} 3 碼、{SEQ} 不補零）、{SN}、{NO}</p>
+  </section>
+
+  <section class="panel">
+    <h2>版面與列印</h2>
+    <label>標籤尺寸
+      <select id="sizePreset"></select>
+    </label>
+    <div class="preset-btns">
+      <button id="btnSavePreset" class="small">＋ 存為常用尺寸</button>
+      <button id="btnDelPreset" class="small">刪除此常用尺寸</button>
+    </div>
+    <div class="row2">
+      <label>標籤寬 mm<input id="w" type="number" step="0.5"></label>
+      <label>標籤高 mm<input id="h" type="number" step="0.5"></label>
+    </div>
+    <div class="row2">
+      <label>QR 邊長 mm<input id="qrmm" type="number" step="0.5"></label>
+      <label>文字大小 pt<input id="pt" type="number" step="0.5"></label>
+    </div>
+    <div class="row2">
+      <label>容錯等級
+        <select id="ecl"><option>L</option><option selected>M</option><option>Q</option><option>H</option></select>
+      </label>
+      <label>列印方式
+        <select id="mode"><option value="roll">標籤機（一張一頁）</option><option value="a4">A4 排版</option></select>
+      </label>
+    </div>
+    <div class="row2 a4only">
+      <label>A4 邊界 mm<input id="margin" type="number" step="1"></label>
+      <label>標籤間距 mm<input id="gap" type="number" step="0.5"></label>
+    </div>
+    <label class="chk"><input id="qrLogo" type="checkbox"> QR code 中間放 Logo（自動用容錯 H）</label>
+    <div class="qrlogo-only sub">
+      <div class="logo-box">
+        <div class="logo-prev icon" id="iconPrev">無圖示</div>
+        <div class="logo-ctl">
+          <label class="filebtn">上傳方形圖示<input id="iconFile" type="file" accept="image/png,image/jpeg,image/svg+xml,image/gif,image/webp,image/bmp"></label>
+          <button id="btnIconClear" class="small">移除</button>
+        </div>
+      </div>
+      <div class="row2">
+        <label>中間圖片來源
+          <select id="qrLogoSrc">
+            <option value="icon">方形圖示</option>
+            <option value="logo">標籤 Logo</option>
+          </select>
+        </label>
+        <label>大小（% QR 寬度）<input id="qrLogoPct" type="number" min="10" max="35" step="1"></label>
+      </div>
+    </div>
+    <label class="chk"><input id="qrOnly" type="checkbox"> 只印 QR code（不印文字）</label>
+    <label class="chk"><input id="snUnder" type="checkbox"> QR 下方印 SN</label>
+    <label class="chk"><input id="border" type="checkbox"> 印標籤外框（A4 裁切用）</label>
+    <p id="info" class="hint"></p>
+  </section>
+</main>
+
+<section class="status no-print">
+  <div id="summary"></div>
+  <ul id="errors"></ul>
+</section>
+
+<section class="history no-print">
+  <h2>列印紀錄 <button id="btnClearHist" class="small">清除</button></h2>
+  <table><thead><tr><th>時間</th><th>型號</th><th>SN 範圍</th><th>張數</th></tr></thead><tbody id="hist"></tbody></table>
+</section>
+
+<div id="sheet"></div>
+
+<script src="lib/qrcode.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
