@@ -6,6 +6,7 @@ const LS_CFG = 'toola_qrlabel_cfg';
 const LS_HIST = 'toola_qrlabel_hist';
 const LS_PRINTED = 'toola_qrlabel_printed';
 const MAX_COUNT = 500;
+const PRINTER_MAX_W = 105.7;    // TSC TTP-345 max print width (mm)
 
 const DEFAULTS = {
   company: 'ENDEX', url: 'www.endex.com.tw', pn: 'MVS15-NCL-PX-01', volt: '48V', amp: '10A',
@@ -270,6 +271,7 @@ function render() {
   document.querySelectorAll('.roll2only').forEach(e => { e.style.display = cfg.mode === 'roll2' ? '' : 'none'; });
   document.querySelectorAll('.gapfield').forEach(e => { e.style.display = cfg.mode === 'roll' ? 'none' : ''; });
 
+  let pageW = 0;   // label-printer page width (mm); 0 for A4
   if (cfg.mode === 'a4') {
     const cols = Math.max(1, Math.floor((210 - 2 * cfg.margin + cfg.gap) / (cfg.w + cfg.gap)));
     const rows = Math.max(1, Math.floor((297 - 2 * cfg.margin + cfg.gap) / (cfg.h + cfg.gap)));
@@ -286,6 +288,7 @@ function render() {
     // two-across label roll: one page = left + right label
     const edge = Math.max(0, cfg.edge), gap = Math.max(0, cfg.gap);
     const pw = +(2 * cfg.w + gap + 2 * edge).toFixed(2);
+    pageW = pw;
     const pages = [];
     for (let i = 0; i < htmls.length; i += 2) {
       pages.push(`<div class="page2" style="width:${pw}mm;height:${cfg.h}mm;padding:0 ${edge}mm;gap:${gap}mm">${htmls.slice(i, i + 2).join('')}</div>`);
@@ -295,6 +298,7 @@ function render() {
     $('info').textContent = `標籤機一排 2 張：紙張尺寸設 ${pw} × ${cfg.h} mm，邊界 0，縮放 100%｜共 ${pages.length} 排` +
       (htmls.length % 2 ? '（最後一排只印左邊）' : '');
   } else {
+    pageW = cfg.w;
     sheet.innerHTML = htmls.join('');
     $('pageStyle').textContent = `@page{size:${cfg.w}mm ${cfg.h}mm;margin:0}`;
     $('info').textContent = `標籤機：紙張尺寸設 ${cfg.w} × ${cfg.h} mm，邊界 0，縮放 100%`;
@@ -331,6 +335,10 @@ function render() {
   }
   const room = cfg.qrOnly ? Math.min(cfg.w, cfg.h) - (cfg.snUnder ? 2.5 : 0) : cfg.h - 2;
   if (cfg.qrmm > room) { $('info').textContent += '｜QR 比標籤高'; $('info').className = 'hint warn'; }
+  if (pageW > PRINTER_MAX_W) {
+    $('info').textContent += `｜頁寬 ${pageW} mm 超過標籤機最大列印寬度 ${PRINTER_MAX_W} mm（TSC TTP-345），右側會被切掉，請縮小標籤寬、間距或留白`;
+    $('info').className = 'hint warn';
+  }
 
   const bad = items.filter(i => i.errs.length);
   const dup = items.filter(i => printed.has(i.sn));
