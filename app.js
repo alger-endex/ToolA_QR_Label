@@ -12,7 +12,7 @@ const DEFAULTS = {
   lines: 'Model: {PN}\nRated Voltage: {V}\nMax Current: {A}\nNO: {NO}',
   code: 'MVS15', date: '', start: 1, count: 10,
   snTpl: '{P}{YYMMDD}{SEQ5}', noTpl: '{YYYYMMDD}-{SEQ3}', qrTpl: 'SN={SN};PN={PN};NO={NO}',
-  w: 50, h: 25, qrmm: 18, pt: 6.5, ecl: 'M', mode: 'roll', margin: 8, gap: 2,
+  w: 50, h: 25, qrmm: 18, pt: 6.5, ecl: 'M', mode: 'roll', margin: 8, gap: 2, edge: 0,
   snUnder: false, border: false, qrOnly: false,
   logoMode: 'none', logoH: 4, qrLogo: false, qrLogoPct: 22, qrLogoSrc: 'icon',
 };
@@ -267,6 +267,8 @@ function render() {
   const htmls = items.map(labelHtml);
   sheet.className = cfg.mode;
   document.querySelectorAll('.a4only').forEach(e => { e.style.display = cfg.mode === 'a4' ? '' : 'none'; });
+  document.querySelectorAll('.roll2only').forEach(e => { e.style.display = cfg.mode === 'roll2' ? '' : 'none'; });
+  document.querySelectorAll('.gapfield').forEach(e => { e.style.display = cfg.mode === 'roll' ? 'none' : ''; });
 
   if (cfg.mode === 'a4') {
     const cols = Math.max(1, Math.floor((210 - 2 * cfg.margin + cfg.gap) / (cfg.w + cfg.gap)));
@@ -280,6 +282,18 @@ function render() {
 @media print{#sheet .page{break-after:page;page-break-after:always}#sheet .page:last-child{break-after:auto;page-break-after:auto}}
 @media screen{#sheet .page{background:#fff;padding:${cfg.margin}mm;width:210mm;min-height:297mm;box-shadow:0 1px 4px rgba(0,0,0,.3)}}`;
     $('info').textContent = `A4 每頁 ${cols} × ${rows} = ${per} 張，共 ${pages.length} 頁`;
+  } else if (cfg.mode === 'roll2') {
+    // two-across label roll: one page = left + right label
+    const edge = Math.max(0, cfg.edge), gap = Math.max(0, cfg.gap);
+    const pw = +(2 * cfg.w + gap + 2 * edge).toFixed(2);
+    const pages = [];
+    for (let i = 0; i < htmls.length; i += 2) {
+      pages.push(`<div class="page2" style="width:${pw}mm;height:${cfg.h}mm;padding:0 ${edge}mm;gap:${gap}mm">${htmls.slice(i, i + 2).join('')}</div>`);
+    }
+    sheet.innerHTML = pages.join('');
+    $('pageStyle').textContent = `@page{size:${pw}mm ${cfg.h}mm;margin:0}`;
+    $('info').textContent = `標籤機一排 2 張：紙張尺寸設 ${pw} × ${cfg.h} mm，邊界 0，縮放 100%｜共 ${pages.length} 排` +
+      (htmls.length % 2 ? '（最後一排只印左邊）' : '');
   } else {
     sheet.innerHTML = htmls.join('');
     $('pageStyle').textContent = `@page{size:${cfg.w}mm ${cfg.h}mm;margin:0}`;

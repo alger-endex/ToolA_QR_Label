@@ -87,6 +87,10 @@ td.mono { font-family: Consolas, monospace; }
 .label .qr svg { display: block; }
 .label .snu { font-family: Consolas, monospace; font-size: .72em; margin-top: .3mm; white-space: nowrap; }
 
+/* two-across roll: grey = liner, white = labels */
+#sheet .page2 { display: flex; align-items: stretch; box-sizing: border-box; flex: none; background: #d9dde3; }
+#sheet .page2 .label { flex: none; }
+
 @media (max-width: 600px) { .row2 { grid-template-columns: 1fr; } }
 
 @media print {
@@ -97,5 +101,7 @@ td.mono { font-family: Consolas, monospace; }
   #sheet.roll .label { page-break-after: always; break-after: page; }
   #sheet.roll .label:last-child { page-break-after: auto; break-after: auto; }
   #sheet.a4 .page { padding: 0; }
+  #sheet.roll2 .page2 { background: none; page-break-after: always; break-after: page; }
+  #sheet.roll2 .page2:last-child { page-break-after: auto; break-after: auto; }
   .label, .label * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
