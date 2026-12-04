@@ -13,7 +13,7 @@ const DEFAULTS = {
   lines: 'Model: {PN}\nRated Voltage: {V}\nMax Current: {A}\nNO: {NO}',
   code: 'MVS15', date: '', start: 1, count: 10,
   snTpl: '{P}{YYMMDD}{SEQ5}', noTpl: '{YYYYMMDD}-{SEQ3}', qrTpl: 'SN={SN};PN={PN};NO={NO}',
-  w: 50, h: 25, qrmm: 18, pt: 6.5, ecl: 'M', mode: 'roll', margin: 8, gap: 2, edge: 0,
+  w: 50, h: 25, qrmm: 18, pt: 6.5, ecl: 'M', mode: 'roll', margin: 8, gap: 2, edge: 0, rot: '0',
   snUnder: false, border: false, qrOnly: false,
   logoMode: 'none', logoH: 4, qrLogo: false, qrLogoPct: 22, qrLogoSrc: 'icon',
 };
@@ -270,6 +270,18 @@ function render() {
   document.querySelectorAll('.a4only').forEach(e => { e.style.display = cfg.mode === 'a4' ? '' : 'none'; });
   document.querySelectorAll('.roll2only').forEach(e => { e.style.display = cfg.mode === 'roll2' ? '' : 'none'; });
   document.querySelectorAll('.gapfield').forEach(e => { e.style.display = cfg.mode === 'roll' ? 'none' : ''; });
+  document.querySelectorAll('.rollonly').forEach(e => { e.style.display = cfg.mode === 'a4' ? 'none' : ''; });
+
+  // label printer: optionally rotate each page 90° so the browser sends a portrait page
+  // (Chrome sends width > height pages as landscape, which some drivers rotate again)
+  const rot = cfg.mode === 'a4' ? 0 : (Number(cfg.rot) || 0);
+  const rotWrap = (html, w, h) => {
+    if (!rot) return html;
+    const t = rot > 0 ? `translateX(${h}mm) rotate(90deg)` : `translateY(${w}mm) rotate(-90deg)`;
+    return `<div class="rpage" style="width:${h}mm;height:${w}mm"><div class="rin" style="width:${w}mm;height:${h}mm;transform:${t}">${html}</div></div>`;
+  };
+  const pageSize = (w, h) => rot ? `${h}mm ${w}mm` : `${w}mm ${h}mm`;
+  const rotNote = rot ? `｜已${rot > 0 ? '順' : '逆'}時針旋轉 90°，瀏覽器送出直向頁面` : '';
 
   let pageW = 0;   // label-printer page width (mm); 0 for A4
   if (cfg.mode === 'a4') {
@@ -291,17 +303,17 @@ function render() {
     pageW = pw;
     const pages = [];
     for (let i = 0; i < htmls.length; i += 2) {
-      pages.push(`<div class="page2" style="width:${pw}mm;height:${cfg.h}mm;padding:0 ${edge}mm;gap:${gap}mm">${htmls.slice(i, i + 2).join('')}</div>`);
+      pages.push(rotWrap(`<div class="page2" style="width:${pw}mm;height:${cfg.h}mm;padding:0 ${edge}mm;gap:${gap}mm">${htmls.slice(i, i + 2).join('')}</div>`, pw, cfg.h));
     }
     sheet.innerHTML = pages.join('');
-    $('pageStyle').textContent = `@page{size:${pw}mm ${cfg.h}mm;margin:0}`;
+    $('pageStyle').textContent = `@page{size:${pageSize(pw, cfg.h)};margin:0}`;
     $('info').textContent = `標籤機一排 2 張：紙張尺寸設 ${pw} × ${cfg.h} mm，邊界 0，縮放 100%｜共 ${pages.length} 排` +
-      (htmls.length % 2 ? '（最後一排只印左邊）' : '');
+      (htmls.length % 2 ? '（最後一排只印左邊）' : '') + rotNote;
   } else {
     pageW = cfg.w;
-    sheet.innerHTML = htmls.join('');
-    $('pageStyle').textContent = `@page{size:${cfg.w}mm ${cfg.h}mm;margin:0}`;
-    $('info').textContent = `標籤機：紙張尺寸設 ${cfg.w} × ${cfg.h} mm，邊界 0，縮放 100%`;
+    sheet.innerHTML = htmls.map(x => rotWrap(x, cfg.w, cfg.h)).join('');
+    $('pageStyle').textContent = `@page{size:${pageSize(cfg.w, cfg.h)};margin:0}`;
+    $('info').textContent = `標籤機：紙張尺寸設 ${cfg.w} × ${cfg.h} mm，邊界 0，縮放 100%` + rotNote;
   }
 
   fitText();
@@ -415,7 +427,7 @@ function tplDirty() {
   const t = templates.find(x => x.name === tplCur);
   let s = '';
   if (t) {
-    const same = TPL_FIELDS.every(k => !(k in t.cfg) || t.cfg[k] === cfg[k]) && (t.logo || '') === logo && (t.qrIcon || '') === qrIcon;
+    const same = TPL_FIELDS.every(k => String(k in t.cfg ? t.cfg[k] : DEFAULTS[k]) === String(cfg[k])) && (t.logo || '') === logo && (t.qrIcon || '') === qrIcon;
     s = `目前：${tplCur}${same ? '' : '（已修改，尚未存檔）'}`;
   }
   $('tplCur').textContent = s;
@@ -430,7 +442,9 @@ function saveTemplates() {
   catch (e) { alert('瀏覽器空間不足，範本沒有存入清單。\n可改用「匯出範本檔」存成檔案，或刪除舊範本、改用較小的 Logo。'); return false; }
 }
 function applyTemplate(t) {
-  for (const k of TPL_FIELDS) if (k in t.cfg) cfg[k] = t.cfg[k];   // batch fields (start/count/date) kept
+  // batch fields (start/count/date) kept; fields missing from an older template
+  // (e.g. edge, rot) fall back to defaults instead of keeping the current value
+  for (const k of TPL_FIELDS) cfg[k] = k in t.cfg ? t.cfg[k] : DEFAULTS[k];
   logo = t.logo || ''; qrIcon = t.qrIcon || '';
   try {
     if (logo) localStorage.setItem(LS_LOGO, logo); else localStorage.removeItem(LS_LOGO);

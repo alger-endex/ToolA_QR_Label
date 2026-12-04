@@ -90,6 +90,9 @@ td.mono { font-family: Consolas, monospace; }
 /* two-across roll: grey = liner, white = labels */
 #sheet .page2 { display: flex; align-items: stretch; box-sizing: border-box; flex: none; background: #d9dde3; }
 #sheet .page2 .label { flex: none; }
+/* rotated label-printer page: outer box = page as sent (portrait), inner = label/row turned 90° */
+#sheet .rpage { position: relative; overflow: hidden; flex: none; background: #fff; }
+#sheet .rpage .rin { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 
 @media (max-width: 600px) { .row2 { grid-template-columns: 1fr; } }
 
@@ -98,10 +101,9 @@ td.mono { font-family: Consolas, monospace; }
   .no-print, .status, .history { display: none !important; }
   #sheet { background: none; padding: 0; gap: 0; display: block; }
   .label { box-shadow: none; outline: none !important; }
-  #sheet.roll .label { page-break-after: always; break-after: page; }
-  #sheet.roll .label:last-child { page-break-after: auto; break-after: auto; }
+  #sheet.roll > .label, #sheet.roll2 > .page2, #sheet > .rpage { page-break-after: always; break-after: page; }
+  #sheet.roll > .label:last-child, #sheet.roll2 > .page2:last-child, #sheet > .rpage:last-child { page-break-after: auto; break-after: auto; }
   #sheet.a4 .page { padding: 0; }
-  #sheet.roll2 .page2 { background: none; page-break-after: always; break-after: page; }
-  #sheet.roll2 .page2:last-child { page-break-after: auto; break-after: auto; }
+  #sheet .page2 { background: none; }
   .label, .label * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
