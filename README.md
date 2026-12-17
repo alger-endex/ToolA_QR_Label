@@ -11,6 +11,21 @@
 | index.html / style.css / app.js | 程式本體 |
 | lib/qrcode.js | QR 編碼函式庫（qrcode-generator 1.4.4，Kazuhiko Arase，MIT） |
 | start.bat | 以 App 視窗開啟（優先用 Edge，沒有則用 Chrome） |
+| default_template.js | 內建範本（30×20 一排 2 張，TSC TTP-345） |
+| set_tsc_paper.ps1 | 把這台電腦的 TSC 驅動程式紙張設成標籤尺寸（預設 62 × 20 mm 直向） |
+
+線上版（GitHub Pages）：<https://alger-endex.github.io/ToolA_QR_Label/>。這個 repo 是公開的，不要放客戶資料。
+用網址開啟和用本機檔案開啟，範本、列印紀錄、「已列印過」名單各存各的，不會共用。
+
+## 新電腦設定（TSC TTP-345）
+
+印表機驅動程式的紙張和瀏覽器裡的設定都存在各台電腦上，換電腦或重裝驅動程式後要重設，否則內容會轉 90°、印在兩欄中間。
+
+1. 安裝 TSC 驅動程式，對 `set_tsc_paper.ps1` 按右鍵 →「用 PowerShell 執行」。看到「現在：62 x 20 mm, portrait」就是成功，原設定會備份在 `tsc_backup_*` 資料夾。
+   其他尺寸：`powershell -ExecutionPolicy Bypass -File set_tsc_paper.ps1 -WidthMm 105 -HeightMm 25`。
+2. 間隙校正：關電源，按住 FEED 再開機，紅燈閃 5 下時放開。
+3. 瀏覽器全部關掉再開，開啟網頁。第一次開啟會自動套用內建範本；之前開過的瀏覽器，請在「標籤範本」選內建範本再按「載入」。
+4. 列印預覽應該是細長橫條、兩張剛好填滿，確認後再印。之後不要在驅動程式的「列印喜好設定」按「套用」，可能會把紙張蓋回 4 × 6 吋。
 
 ## 使用步驟
 
@@ -87,6 +102,8 @@ ToolA_SN_WebApp 只讀取 `SN=` 的值，其他欄位會保留在 CSV 的「條�
 | 刪除 | 從清單刪除選到的範本。 |
 | 匯出範本檔 | 下載 `標籤範本_<名稱>.json`，可以拿到別台電腦用，或備份。 |
 | 匯入範本檔 | 讀取 .json 範本檔：加入清單並立即套用。 |
+
+**內建範本**：清單第一個「預設：30×20 一排 2 張（TSC TTP-345）」來自 `default_template.js`，不能刪除。這個瀏覽器第一次開啟時會自動套用。用同一個名稱「存為範本」會存成自己的版本，取代清單裡的內建範本。要改內建內容，請修改 `default_template.js` 再 commit。
 
 右側會顯示「目前：<範本名稱>」。改過任何設定但還沒存檔時，會加註「（已修改，尚未存檔）」。
 

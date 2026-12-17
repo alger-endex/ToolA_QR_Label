@@ -28,6 +28,8 @@ function saveJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } ca
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function today() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 
+// first visit in this browser (nothing saved yet): the built-in template is applied below
+const firstRun = (() => { try { return localStorage.getItem(LS_CFG) === null; } catch (e) { return false; } })();
 let cfg = Object.assign({}, DEFAULTS, loadJSON(LS_CFG, {}));
 let autoDay = today();           // day the date field was filled in automatically
 cfg.date = autoDay;              // never reuse the date saved by an earlier session
@@ -528,6 +530,10 @@ const LS_TPL_CUR = 'toola_qrlabel_tplcur';
 const BATCH_FIELDS = ['start', 'count', 'date'];
 const TPL_FIELDS = FIELDS.filter(k => !BATCH_FIELDS.includes(k));
 let templates = loadJSON(LS_TPL, []);
+// built-in template (default_template.js): listed first, never stored; a saved template
+// with the same name takes its place
+const BUILTIN_TPL = typeof DEFAULT_TEMPLATE === 'object' && validTemplate(DEFAULT_TEMPLATE) ? DEFAULT_TEMPLATE : null;
+if (BUILTIN_TPL && !templates.some(t => t.name === BUILTIN_TPL.name)) templates.unshift(BUILTIN_TPL);
 let tplCur = (() => { try { return localStorage.getItem(LS_TPL_CUR) || ''; } catch (e) { return ''; } })();
 
 function makeTemplate(name) {
@@ -565,7 +571,7 @@ function setTplCur(name) {
   fillTplSelect();
 }
 function saveTemplates() {
-  try { localStorage.setItem(LS_TPL, JSON.stringify(templates)); return true; }
+  try { localStorage.setItem(LS_TPL, JSON.stringify(templates.filter(t => !t.builtin))); return true; }
   catch (e) { alert('瀏覽器空間不足，範本沒有存入清單。\n可改用「匯出範本檔」存成檔案，或刪除舊範本、改用較小的 Logo。'); return false; }
 }
 function applyTemplate(t) {
@@ -587,7 +593,7 @@ function tplSaveAs() {
   if (!name) return;
   const i = templates.findIndex(t => t.name === name);
   if (i >= 0 && !confirm(`範本「${name}」已存在，要覆蓋嗎？`)) return;
-  const t = makeTemplate(name);
+  const t = makeTemplate(name);   // a user copy: no builtin flag, so it is stored
   const backup = templates.slice();
   if (i >= 0) templates[i] = t; else templates.push(t);
   if (!saveTemplates()) { templates = backup; return; }
@@ -599,6 +605,7 @@ function tplLoad() {
 }
 function tplDelete() {
   const i = Number($('tplSel').value), t = templates[i];
+  if (t && t.builtin) { alert('內建範本不能刪除。'); return; }
   if (!t || !confirm(`刪除範本「${t.name}」？`)) return;
   templates.splice(i, 1); saveTemplates();
   if (tplCur === t.name) setTplCur(''); else fillTplSelect();
@@ -620,6 +627,7 @@ function tplImport(file) {
     let t;
     try { t = JSON.parse(rd.result); } catch (e) { alert('不是有效的範本檔（JSON 格式錯誤）。'); return; }
     if (!validTemplate(t)) { alert('這個檔案不是 QR 標籤範本。'); return; }
+    delete t.builtin;   // an imported file is always a user template
     t.name = String(t.name || file.name.replace(/\.json$/i, '')).trim();
     const i = templates.findIndex(x => x.name === t.name);
     if (i < 0 || confirm(`清單中已有範本「${t.name}」，要用匯入的檔案覆蓋嗎？\n（按取消則只套用、不覆蓋清單）`)) {
@@ -702,6 +710,11 @@ function exportCsv() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+if (firstRun && BUILTIN_TPL) {
+  for (const k of TPL_FIELDS) cfg[k] = k in BUILTIN_TPL.cfg ? BUILTIN_TPL.cfg[k] : DEFAULTS[k];
+  tplCur = BUILTIN_TPL.name;
+  try { localStorage.setItem(LS_TPL_CUR, tplCur); } catch (e) { /* ignore */ }
+}
 toForm();
 if (!logo) $('logoMode').value = cfg.logoMode = 'none';
 showLogo();
