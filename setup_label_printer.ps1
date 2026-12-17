@@ -120,11 +120,17 @@ else {
   } else {
     $path = '\\?\' + ($dev.InstanceId.ToLower() -replace '\\', '#') + '#{28d78fad-5a12-11d1-ae5b-0000f803a8c2}'
     $st = [TscSetup]::Usb($path, [byte[]](0x1B, 0x21, 0x3F), 3000)
+    # 0x20 = still printing: wait up to 60 s for it to finish
+    for ($i = 0; $i -lt 30 -and $st -eq '20'; $i++) {
+      if ($i -eq 0) { Say '印表機正在列印，等它印完…' }
+      Start-Sleep -Seconds 2
+      $st = [TscSetup]::Usb($path, [byte[]](0x1B, 0x21, 0x3F), 3000)
+    }
     if ($st -like 'ERR*' -or $st -eq '') {
       Say "無法和印表機通訊（$st）。請手動校正：關電源，按住 FEED 再開機，紅燈閃 5 下時放開。" Yellow
       $results['間隙校正'] = '未執行（請手動）'
     } elseif ($st -ne '00') {
-      $why = @{ '01' = '上蓋沒關'; '02' = '卡紙'; '04' = '沒紙'; '08' = '沒碳帶'; '10' = '暫停中' }[$st]
+      $why = @{ '01' = '上蓋沒關'; '02' = '卡紙'; '04' = '沒紙'; '08' = '沒碳帶'; '10' = '暫停中'; '20' = '還在列印' }[$st]
       Say "印表機目前不是待機狀態（狀態碼 $st $why），請排除後再執行一次。" Red
       $results['間隙校正'] = "失敗（狀態碼 $st）"
     } else {
