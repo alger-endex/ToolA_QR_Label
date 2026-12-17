@@ -14,7 +14,7 @@ const DEFAULTS = {
   code: 'MVS15', date: '', start: 1, count: 10,
   snTpl: '{P}{YYMMDD}{SEQ5}', noTpl: '{YYYYMMDD}-{SEQ3}', qrTpl: 'SN={SN};PN={PN};NO={NO}',
   w: 50, h: 25, qrmm: 18, pt: 6.5, ecl: 'M', mode: 'roll', margin: 8, gap: 2, edge: 0, rot: '0', pageAuto: false,
-  snUnder: false, border: false, qrOnly: false, textOnly: false,
+  snUnder: false, border: false, qrOnly: false, textOnly: false, urlPos: 'right',
   logoMode: 'none', logoH: 4, qrLogo: false, qrLogoPct: 22, qrLogoSrc: 'icon',
 };
 const LS_LOGO = 'toola_qrlabel_logo';
@@ -29,11 +29,14 @@ function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<'
 function today() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 
 let cfg = Object.assign({}, DEFAULTS, loadJSON(LS_CFG, {}));
-if (!cfg.date) cfg.date = today();
+let autoDay = today();           // day the date field was filled in automatically
+cfg.date = autoDay;              // never reuse the date saved by an earlier session
 let hist = loadJSON(LS_HIST, []);
 let printed = new Set(loadJSON(LS_PRINTED, []));
 let items = [];
-let logo = (() => { try { return localStorage.getItem(LS_LOGO) || ''; } catch (e) { return ''; } })();
+// only embedded images may reach innerHTML (template files come from outside)
+const safeImg = v => typeof v === 'string' && /^data:image\/(png|jpeg|gif|webp|bmp|svg\+xml);base64,[A-Za-z0-9+\/=]+$/.test(v) ? v : '';
+let logo = (() => { try { return safeImg(localStorage.getItem(LS_LOGO)); } catch (e) { return ''; } })();
 
 /* ---------- logo ---------- */
 let logoAR = 1; // logo width / height, needed to size the QR center box
@@ -58,7 +61,7 @@ function setLogo(dataUrl) {
 }
 /* ---------- square icon for the QR center (separate from header logo) ---------- */
 const LS_ICON = 'toola_qrlabel_qricon';
-let qrIcon = (() => { try { return localStorage.getItem(LS_ICON) || ''; } catch (e) { return ''; } })();
+let qrIcon = (() => { try { return safeImg(localStorage.getItem(LS_ICON)); } catch (e) { return ''; } })();
 let iconAR = 1;
 function showIcon() {
   if (qrIcon) {
@@ -191,22 +194,58 @@ function checkSN(sn) {
   return null;
 }
 
+// variables in a template that fill() cannot replace
+function unknownVars(tpl, v) {
+  return (tpl.match(/\{[A-Za-z]+\d*\}/g) || []).filter(m => !/^\{SEQ\d*\}$/.test(m) && !(m.slice(1, -1) in v));
+}
+const DATE_VAR = /\{(YYYY|YY|MM|DD|YYMMDD|YYYYMMDD)\}/;
+function validDate(ds) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ds || '');
+  return !!m && Number(m[1]) >= 2000;
+}
+// SN as the scan station reads it; keep in step with ToolA_SN_WebApp parseSN()
+function scannedSN(raw) {
+  const s = raw.replace(/^\][A-Za-z][0-9A-Za-z]/, '').trim(), f = {};
+  if (s.startsWith('{')) {
+    try { const o = JSON.parse(s); for (const k of Object.keys(o)) f[k.toUpperCase()] = String(o[k]); } catch (e) { /* not JSON */ }
+  }
+  if (f.SN === undefined && /^https?:\/\//i.test(s)) {
+    try { new URL(s).searchParams.forEach((v, k) => { f[k.toUpperCase()] = v; }); } catch (e) { /* bad URL */ }
+  }
+  if (f.SN === undefined && /[=:]/.test(s)) {
+    for (const part of s.split(/[;,&|\t\r\n]+/)) {
+      const m = part.match(/^\s*([A-Za-z_]+)\s*[=:]\s*(.*?)\s*$/);
+      if (m) f[m[1].toUpperCase()] = m[2];
+    }
+  }
+  return (f.SN === undefined ? s : f.SN).trim();
+}
+
+const countOver = () => cfg.count > MAX_COUNT;
 function build() {
   const base = Object.assign({ P: cfg.code, PN: cfg.pn, V: cfg.volt, A: cfg.amp }, dateVars(cfg.date));
   const count = Math.max(1, Math.min(MAX_COUNT, Math.floor(cfg.count) || 1));
   const start = Math.max(0, Math.floor(cfg.start) || 0);
-  const out = [];
+  const out = [], seen = new Set();
+  const lineTpls = cfg.qrOnly ? [] : cfg.lines.split(/\r?\n/);
+  const usesDate = DATE_VAR.test([cfg.snTpl, cfg.noTpl, cfg.textOnly ? '' : cfg.qrTpl, ...lineTpls].join('\n'));
   for (let i = 0; i < count; i++) {
     const seq = start + i;
     const v = Object.assign({}, base);
+    const errs = [], unk = unknownVars(cfg.snTpl, v);
     v.SN = fill(cfg.snTpl, v, seq);
+    unk.push(...unknownVars(cfg.noTpl, v));
     v.NO = fill(cfg.noTpl, v, seq);
     const qr = fill(cfg.qrTpl, v, seq);
-    const errs = [];
+    if (!cfg.textOnly) unk.push(...unknownVars(cfg.qrTpl, v));
+    for (const l of lineTpls) unk.push(...unknownVars(l, v));
+    if (usesDate && !validDate(cfg.date)) errs.push('生產日期空白或不正確');
     const e = checkSN(v.SN); if (e) errs.push(e);
     if (seq > 99999) errs.push('流水號超過 99999');
-    if (/\{[A-Z]+\d*\}/.test(v.SN + v.NO + (cfg.textOnly ? '' : qr))) errs.push('樣板有不認得的變數');
-    if (!cfg.textOnly && !qr.includes(v.SN)) errs.push('QR 內容沒有包含 SN');
+    if (unk.length) errs.push(`不認得的變數 ${[...new Set(unk)].join(' ')}`);
+    if (seen.has(v.SN)) errs.push('同一批 SN 重複（SN 樣板要有 {SEQ5}）');
+    seen.add(v.SN);
+    if (!cfg.textOnly && scannedSN(qr) !== v.SN) errs.push('掃描站讀不到 QR 裡的 SN（QR 內容請用 SN={SN}）');
     out.push({ seq, sn: v.SN, no: v.NO, qr, lines: cfg.lines.split(/\r?\n/).map(l => fill(l, v, seq)), errs });
   }
   return out;
@@ -243,7 +282,7 @@ function headerHtml() {
   const useLogo = logo && cfg.logoMode !== 'none';
   const img = useLogo ? `<img src="${logo}" alt="" style="height:${cfg.logoH}mm">` : '';
   const co = !useLogo || cfg.logoMode === 'both' ? `<span class="co">${esc(cfg.company)}</span>` : '';
-  return `<div class="hd${useLogo ? ' haslogo' : ''}"><span class="brand">${img}${co}</span><span class="url">${esc(cfg.url)}</span></div>`;
+  return `<div class="hd${useLogo ? ' haslogo' : ''}${cfg.urlPos === 'below' ? ' urlbelow' : ''}"><span class="brand">${img}${co}</span><span class="url">${esc(cfg.url)}</span></div>`;
 }
 function linesHtml(lines) {
   return lines.map(l => `<div class="ln">${l.split(' ').map(w => `<span class="w">${esc(w)}</span>`).join(' ')}</div>`).join('');
@@ -374,6 +413,8 @@ function render() {
   const first = items[0], last = items[items.length - 1];
   $('summary').innerHTML = `共 ${items.length} 張｜SN ${esc(first.sn)} ～ ${esc(last.sn)}｜NO ${esc(first.no)} ～ ${esc(last.no)}　` +
     (bad.length ? `<span class="bad">${bad.length} 張有錯誤</span>` : '<span class="ok">格式正確</span>') +
+    (countOver() ? `　<span class="bad">張數 ${esc(cfg.count)} 超過一批上限 ${MAX_COUNT}，請分批列印</span>` : '') +
+    (validDate(cfg.date) && cfg.date !== today() ? `　<span class="bad">生產日期 ${esc(cfg.date)} 不是今天</span>` : '') +
     (dup.length ? `　<span class="bad">${dup.length} 張已列印過</span>` : '');
   const errs = [];
   for (const i of bad.slice(0, 20)) errs.push(`#${i.seq} ${i.sn}：${i.errs.join('、')}`);
@@ -386,7 +427,7 @@ function warnSmallText() {
   const info = $('info');
   info.textContent = info.textContent.replace(/｜最小的字只有[^｜]*/, '');
   if (!minPt || minPt >= MIN_PRINT_PT) return;
-  info.textContent += `｜最小的字只有 ${minPt.toFixed(1)} pt，標籤機可能印不清楚（建議 ${MIN_PRINT_PT} pt 以上）：請清空網址、縮短內文${cfg.textOnly ? '或調大文字大小' : '或縮小 QR'}`;
+  info.textContent += `｜最小的字只有 ${minPt.toFixed(1)} pt，標籤機可能印不清楚（建議 ${MIN_PRINT_PT} pt 以上）：請清空網址${cfg.url && cfg.urlPos !== 'below' ? '或把網址改到下一行' : ''}、縮短內文${cfg.textOnly ? '或調大文字大小' : '或縮小 QR'}`;
   info.className = 'hint warn';
 }
 
@@ -405,43 +446,70 @@ function shrinkText(t, roomH) {
   return scale;
 }
 /* label printer: SN under the QR as large as the QR width and the label height allow */
-function fitSN(s) {
-  const box = s.parentElement, lab = box.parentElement, svg = box.querySelector('svg');
-  if (!svg) return;
-  const cs = getComputedStyle(lab);
-  const roomH = lab.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-  const maxW = svg.getBoundingClientRect().width;
-  for (let pt = 7; pt >= 3; pt -= 0.1) {
-    s.style.fontSize = pt.toFixed(1) + 'pt';
-    if (s.scrollWidth <= maxW + 0.5 && box.scrollHeight <= roomH + 0.5) break;
-  }
+function fitSN(list) {
+  const room = s => {
+    const box = s.parentElement, lab = box.parentElement, svg = box.querySelector('svg');
+    if (!svg) return null;
+    const cs = getComputedStyle(lab);
+    return { box, w: svg.getBoundingClientRect().width, h: lab.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) };
+  };
+  const fits = (s, r) => s.scrollWidth <= r.w + 0.5 && r.box.scrollHeight <= r.h + 0.5;
+  const fit1 = s => {
+    const r = room(s);
+    if (r) for (let pt = 7; pt >= 3; pt -= 0.1) { s.style.fontSize = pt.toFixed(1) + 'pt'; if (fits(s, r)) break; }
+  };
+  if (!list.length) return;
+  fit1(list[0]);
+  const rest = list.slice(1);
+  rest.forEach(s => { s.style.fontSize = list[0].style.fontSize; });
+  rest.filter(s => { const r = room(s); return r && !fits(s, r); }).forEach(fit1);
 }
 function fitText(late) {
-  let shrunk = 0;
   const thermal = cfg.mode !== 'a4';
-  document.querySelectorAll('#sheet .label .txt').forEach(t => {
+  const roomH = t => {
     const lab = t.parentElement, cs = getComputedStyle(lab);
-    const roomH = lab.clientHeight - (thermal ? parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) : 0);
+    return lab.clientHeight - (thermal ? parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) : 0);
+  };
+  const urlOver = u => u && u.scrollWidth > u.clientWidth + 0.5;
+  const fit1 = t => {   // returns true if anything had to shrink
+    const h = roomH(t);
+    let shrunk = false;
     t.classList.remove('wrap');
-    let scale = shrinkText(t, roomH);
+    let scale = shrinkText(t, h);
     // label printer: wrapping long lines at spaces keeps the text larger than shrinking them
     if (thermal && scale < 1) {
       t.classList.add('wrap');
-      const ws = shrinkText(t, roomH);
+      const ws = shrinkText(t, h);
       if (ws > scale) scale = ws;
-      else { t.classList.remove('wrap'); scale = shrinkText(t, roomH); }
+      else { t.classList.remove('wrap'); scale = shrinkText(t, h); }
     }
     // header URL shrinks on its own so a wide logo does not shrink the body text
     const u = t.querySelector('.hd .url');
     if (u) {
+      const b = cfg.urlPos === 'below' ? 1 : 0.8;   // same as .url font-size in style.css
       let us = 1;
       u.style.fontSize = '';
-      while (u.scrollWidth > u.clientWidth + 0.5 && us > 0.45) { us *= 0.92; u.style.fontSize = (0.8 * us).toFixed(3) + 'em'; }
-      if (us < 1) shrunk++;
+      while (urlOver(u) && us > 0.45) { us *= 0.92; u.style.fontSize = (b * us).toFixed(3) + 'em'; }
+      if (us < 1) shrunk = true;
     }
-    if (scale < 1) shrunk++;
-  });
-  if (thermal) document.querySelectorAll('#sheet .label .snu').forEach(fitSN);
+    return shrunk || scale < 1;
+  };
+  // labels of a batch differ only in the serial: fit the first, copy to the rest in one
+  // write pass, check them in one read pass, and refit only those that still overflow
+  const txts = [...document.querySelectorAll('#sheet .label .txt')];
+  let shrunk = false;
+  if (txts.length) {
+    const t0 = txts[0], u0 = t0.querySelector('.hd .url');
+    shrunk = fit1(t0);
+    const rest = txts.slice(1);
+    rest.forEach(t => {
+      t.className = t0.className; t.style.fontSize = t0.style.fontSize;
+      const u = t.querySelector('.hd .url'); if (u && u0) u.style.fontSize = u0.style.fontSize;
+    });
+    rest.filter(t => [...t.querySelectorAll('.ln')].some(e => e.scrollWidth > e.clientWidth + 0.5) || t.scrollHeight > roomH(t))
+      .forEach(t => { if (fit1(t)) shrunk = true; });
+  }
+  if (thermal) fitSN([...document.querySelectorAll('#sheet .label .snu')]);
   const sizes = [...document.querySelectorAll('#sheet .label .ln, #sheet .label .url, #sheet .label .snu')]
     .filter(e => e.textContent.trim()).map(e => parseFloat(getComputedStyle(e).fontSize) * 0.75);
   minPt = thermal && sizes.length ? Math.min(...sizes) : 0;
@@ -504,7 +572,8 @@ function applyTemplate(t) {
   // batch fields (start/count/date) kept; fields missing from an older template
   // (e.g. edge, rot) fall back to defaults instead of keeping the current value
   for (const k of TPL_FIELDS) cfg[k] = k in t.cfg ? t.cfg[k] : DEFAULTS[k];
-  logo = t.logo || ''; qrIcon = t.qrIcon || '';
+  logo = safeImg(t.logo); qrIcon = safeImg(t.qrIcon);
+  if ((t.logo && !logo) || (t.qrIcon && !qrIcon)) alert('範本裡的圖片格式不正確，已略過圖片。');
   try {
     if (logo) localStorage.setItem(LS_LOGO, logo); else localStorage.removeItem(LS_LOGO);
     if (qrIcon) localStorage.setItem(LS_ICON, qrIcon); else localStorage.removeItem(LS_ICON);
@@ -584,27 +653,44 @@ function nextBatch() {
 
 /* ---------- actions ---------- */
 let printing = false;
-function doPrint() {
+const overMsg = () => `張數 ${cfg.count} 超過一批上限 ${MAX_COUNT} 張，請分批。`;
+// page left open past midnight: move the date on, unless the operator picked another one
+function rollDate() {
+  const d = today();
+  if (printing || d === autoDay) return;
+  const follow = $('date').value === autoDay;
+  autoDay = d;
+  if (follow) $('date').value = d;
   render();
+}
+window.addEventListener('focus', rollDate);
+setInterval(rollDate, 60000);
+function doPrint() {
+  rollDate();
+  render();
+  if (countOver()) { alert(overMsg()); return; }
   const bad = items.filter(i => i.errs.length);
-  if (bad.length) { alert(`有 ${bad.length} 張標籤格式錯誤（紅框），請修正後再列印。`); return; }
+  if (bad.length) { alert(`有 ${bad.length} 張標籤格式錯誤（紅框），請修正後再列印。\n${bad[0].errs.join('、')}`); return; }
+  if (validDate(cfg.date) && cfg.date !== today() && !confirm(`生產日期是 ${cfg.date}，不是今天（${today()}）。\n確定要用這個日期列印？`)) return;
   const dup = items.filter(i => printed.has(i.sn));
   if (dup.length && !confirm(`其中 ${dup.length} 張 SN 已經列印過（例如 ${dup[0].sn}）。\n確定要重印？`)) return;
   printing = true;
   window.print();
 }
 window.addEventListener('afterprint', () => {
-  if (!printing) return;
-  printing = false;
+  if (printing !== true) return;
+  printing = 'closing';   // keep rollDate() from changing the batch before it is recorded
   setTimeout(() => {
     if (confirm(`列印完成了嗎？\n按「確定」記錄這批（${items[0].sn} ～ ${items[items.length - 1].sn}），並把起始流水號推進到 ${items[items.length - 1].seq + 1}。\n按「取消」則不記錄。`)) {
       recordBatch(); nextBatch();
     }
+    printing = false;
   }, 50);
 });
 
 function exportCsv() {
   render();
+  if (countOver()) { alert(overMsg()); return; }
   const q = s => `"${String(s).replace(/"/g, '""')}"`;
   const rows = [['流水號', 'SN', 'NO', '型號', 'QR內容', '檢查'].map(q).join(',')];
   for (const i of items) rows.push([i.seq, i.sn, i.no, cfg.pn, i.qr, i.errs.join(' / ') || 'OK'].map(q).join(','));

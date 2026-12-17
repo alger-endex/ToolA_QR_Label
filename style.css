@@ -82,6 +82,10 @@ td.mono { font-family: Consolas, monospace; }
 .label .hd .url { min-width: 0; overflow: hidden; }
 .label .hd.haslogo { align-items: center; }
 .label .url { font-size: .8em; white-space: nowrap; }
+/* URL on its own line under the company name */
+.label .hd.urlbelow { flex-direction: column; align-items: stretch; gap: 0; }
+.label .hd.urlbelow .url { font-size: 1em; }
+.label .url:empty { display: none; }
 .label .ln { white-space: nowrap; overflow: hidden; text-overflow: clip; }
 .label .qr { flex: none; display: flex; flex-direction: column; align-items: center; }
 .label .qr svg { display: block; }
