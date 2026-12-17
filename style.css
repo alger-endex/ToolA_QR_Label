@@ -87,6 +87,14 @@ td.mono { font-family: Consolas, monospace; }
 .label .qr svg { display: block; }
 .label .snu { font-family: Consolas, monospace; font-size: .72em; margin-top: .3mm; white-space: nowrap; }
 
+/* label printer (thermal, 1-bit): bold strokes, tighter margins; long lines may wrap at spaces */
+#sheet.roll .label, #sheet.roll2 .label { font-weight: bold; }
+#sheet.roll .label:not(.qronly), #sheet.roll2 .label:not(.qronly) { padding: 1.5mm; gap: 1mm; }
+#sheet.roll .snu, #sheet.roll2 .snu { line-height: 1.1; }
+.label .w { white-space: nowrap; }
+.label .txt.wrap { line-height: 1.12; }
+.label .txt.wrap .ln { white-space: normal; }
+
 /* two-across roll: grey = liner, white = labels */
 #sheet .page2 { display: flex; align-items: stretch; box-sizing: border-box; flex: none; background: #d9dde3; }
 #sheet .page2 .label { flex: none; }

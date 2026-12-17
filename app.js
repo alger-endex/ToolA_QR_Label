@@ -13,7 +13,7 @@ const DEFAULTS = {
   lines: 'Model: {PN}\nRated Voltage: {V}\nMax Current: {A}\nNO: {NO}',
   code: 'MVS15', date: '', start: 1, count: 10,
   snTpl: '{P}{YYMMDD}{SEQ5}', noTpl: '{YYYYMMDD}-{SEQ3}', qrTpl: 'SN={SN};PN={PN};NO={NO}',
-  w: 50, h: 25, qrmm: 18, pt: 6.5, ecl: 'M', mode: 'roll', margin: 8, gap: 2, edge: 0, rot: '0',
+  w: 50, h: 25, qrmm: 18, pt: 6.5, ecl: 'M', mode: 'roll', margin: 8, gap: 2, edge: 0, rot: '0', pageAuto: false,
   snUnder: false, border: false, qrOnly: false,
   logoMode: 'none', logoH: 4, qrLogo: false, qrLogoPct: 22, qrLogoSrc: 'icon',
 };
@@ -254,7 +254,7 @@ function labelHtml(it) {
   if (cfg.qrOnly) return `<div class="${cls}" style="width:${cfg.w}mm;height:${cfg.h}mm;font-size:${cfg.pt}pt" title="${esc(it.qr)}">${qrBox}</div>`;
   return `<div class="${cls}" style="width:${cfg.w}mm;height:${cfg.h}mm;font-size:${cfg.pt}pt" title="${esc(it.qr)}">
 <div class="txt">${headerHtml()}
-${it.lines.map(l => `<div class="ln">${esc(l)}</div>`).join('')}</div>
+${it.lines.map(l => `<div class="ln">${l.split(' ').map(w => `<span class="w">${esc(w)}</span>`).join(' ')}</div>`).join('')}</div>
 <div class="qr">${qr.svg}${cfg.snUnder ? `<div class="snu">${esc(it.sn)}</div>` : ''}</div></div>`;
 }
 
@@ -280,8 +280,13 @@ function render() {
     const t = rot > 0 ? `translateX(${h}mm) rotate(90deg)` : `translateY(${w}mm) rotate(-90deg)`;
     return `<div class="rpage" style="width:${h}mm;height:${w}mm"><div class="rin" style="width:${w}mm;height:${h}mm;transform:${t}">${html}</div></div>`;
   };
-  const pageSize = (w, h) => rot ? `${h}mm ${w}mm` : `${w}mm ${h}mm`;
-  const rotNote = rot ? `｜已${rot > 0 ? '順' : '逆'}時針旋轉 90°，瀏覽器送出直向頁面` : '';
+  // pageAuto: no @page size, so Chrome uses the driver's paper as-is and does not
+  // switch a width > height page to landscape (which the driver then rotates again)
+  const pageAuto = cfg.mode !== 'a4' && cfg.pageAuto;
+  const pageSize = (w, h) => pageAuto ? null : rot ? `${h}mm ${w}mm` : `${w}mm ${h}mm`;
+  const pageRule = (w, h) => { const s = pageSize(w, h); return s ? `@page{size:${s};margin:0}` : '@page{margin:0}'; };
+  const rotNote = (rot ? `｜已${rot > 0 ? '順' : '逆'}時針旋轉 90°，瀏覽器送出直向頁面` : '') +
+    (pageAuto ? '｜頁面尺寸交給驅動程式：列印對話框「紙張大小」要選這個尺寸的紙張，「版面配置」選直向' : '');
 
   let pageW = 0;   // label-printer page width (mm); 0 for A4
   if (cfg.mode === 'a4') {
@@ -306,13 +311,13 @@ function render() {
       pages.push(rotWrap(`<div class="page2" style="width:${pw}mm;height:${cfg.h}mm;padding:0 ${edge}mm;gap:${gap}mm">${htmls.slice(i, i + 2).join('')}</div>`, pw, cfg.h));
     }
     sheet.innerHTML = pages.join('');
-    $('pageStyle').textContent = `@page{size:${pageSize(pw, cfg.h)};margin:0}`;
+    $('pageStyle').textContent = pageRule(pw, cfg.h);
     $('info').textContent = `標籤機一排 2 張：紙張尺寸設 ${pw} × ${cfg.h} mm，邊界 0，縮放 100%｜共 ${pages.length} 排` +
       (htmls.length % 2 ? '（最後一排只印左邊）' : '') + rotNote;
   } else {
     pageW = cfg.w;
     sheet.innerHTML = htmls.map(x => rotWrap(x, cfg.w, cfg.h)).join('');
-    $('pageStyle').textContent = `@page{size:${pageSize(cfg.w, cfg.h)};margin:0}`;
+    $('pageStyle').textContent = pageRule(cfg.w, cfg.h);
     $('info').textContent = `標籤機：紙張尺寸設 ${cfg.w} × ${cfg.h} mm，邊界 0，縮放 100%` + rotNote;
   }
 
@@ -321,7 +326,7 @@ function render() {
   tplDirty();
   // logo <img> has no width until decoded: refit once images are ready
   const imgs = [...sheet.querySelectorAll('.brand img')];
-  if (imgs.length) Promise.all(imgs.map(i => i.decode().catch(() => {}))).then(() => fitText(true));
+  if (imgs.length) Promise.all(imgs.map(i => i.decode().catch(() => {}))).then(() => { fitText(true); warnSmallText(); });
 
   // module size check (phone camera / 2D imager need roughly >= 0.25 mm)
   const maxMod = Math.max(0, ...items.map(i => i.modules || 0));
@@ -352,6 +357,8 @@ function render() {
     $('info').className = 'hint warn';
   }
 
+  warnSmallText();
+
   const bad = items.filter(i => i.errs.length);
   const dup = items.filter(i => printed.has(i.sn));
   const first = items[0], last = items[items.length - 1];
@@ -364,17 +371,55 @@ function render() {
   $('errors').innerHTML = errs.map(e => `<li>${esc(e)}</li>`).join('');
 }
 
+/* runs last: the checks above reset the status line's class */
+function warnSmallText() {
+  const info = $('info');
+  info.textContent = info.textContent.replace(/｜最小的字只有[^｜]*/, '');
+  if (!minPt || minPt >= MIN_PRINT_PT) return;
+  info.textContent += `｜最小的字只有 ${minPt.toFixed(1)} pt，標籤機可能印不清楚（建議 ${MIN_PRINT_PT} pt 以上）：請清空網址、縮短內文或縮小 QR`;
+  info.className = 'hint warn';
+}
+
 /* shrink a label's text block until every line fits (width and height) */
+const MIN_PRINT_PT = 4;   // below this, strokes are ~1 dot wide at 300 dpi and print broken
+let minPt = 0;            // smallest text on the sheet after fitting (pt)
+function shrinkText(t, roomH) {
+  let scale = 1;
+  t.style.fontSize = '';
+  for (let k = 0; k < 12; k++) {
+    const over = [...t.querySelectorAll('.ln')].some(e => e.scrollWidth > e.clientWidth + 0.5) || t.scrollHeight > roomH;
+    if (!over) break;
+    scale *= 0.94;
+    t.style.fontSize = (scale * 100).toFixed(1) + '%';
+  }
+  return scale;
+}
+/* label printer: SN under the QR as large as the QR width and the label height allow */
+function fitSN(s) {
+  const box = s.parentElement, lab = box.parentElement, svg = box.querySelector('svg');
+  if (!svg) return;
+  const cs = getComputedStyle(lab);
+  const roomH = lab.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  const maxW = svg.getBoundingClientRect().width;
+  for (let pt = 7; pt >= 3; pt -= 0.1) {
+    s.style.fontSize = pt.toFixed(1) + 'pt';
+    if (s.scrollWidth <= maxW + 0.5 && box.scrollHeight <= roomH + 0.5) break;
+  }
+}
 function fitText(late) {
   let shrunk = 0;
+  const thermal = cfg.mode !== 'a4';
   document.querySelectorAll('#sheet .label .txt').forEach(t => {
-    let scale = 1;
-    for (let k = 0; k < 12; k++) {
-      const over = [...t.querySelectorAll('.ln')].some(e => e.scrollWidth > e.clientWidth + 0.5) ||
-        t.scrollHeight > t.parentElement.clientHeight;
-      if (!over) break;
-      scale *= 0.94;
-      t.style.fontSize = (scale * 100).toFixed(1) + '%';
+    const lab = t.parentElement, cs = getComputedStyle(lab);
+    const roomH = lab.clientHeight - (thermal ? parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) : 0);
+    t.classList.remove('wrap');
+    let scale = shrinkText(t, roomH);
+    // label printer: wrapping long lines at spaces keeps the text larger than shrinking them
+    if (thermal && scale < 1) {
+      t.classList.add('wrap');
+      const ws = shrinkText(t, roomH);
+      if (ws > scale) scale = ws;
+      else { t.classList.remove('wrap'); scale = shrinkText(t, roomH); }
     }
     // header URL shrinks on its own so a wide logo does not shrink the body text
     const u = t.querySelector('.hd .url');
@@ -386,6 +431,10 @@ function fitText(late) {
     }
     if (scale < 1) shrunk++;
   });
+  if (thermal) document.querySelectorAll('#sheet .label .snu').forEach(fitSN);
+  const sizes = [...document.querySelectorAll('#sheet .label .ln, #sheet .label .url, #sheet .label .snu')]
+    .filter(e => e.textContent.trim()).map(e => parseFloat(getComputedStyle(e).fontSize) * 0.75);
+  minPt = thermal && sizes.length ? Math.min(...sizes) : 0;
   const info = $('info');
   const add = s => { if (!info.textContent.includes(s)) info.textContent += s; };
   if (shrunk) add('｜文字過長，已自動縮小');
