@@ -14,7 +14,7 @@ const DEFAULTS = {
   code: 'MVS15', date: '', start: 1, count: 10,
   snTpl: '{P}{YYMMDD}{SEQ5}', noTpl: '{YYYYMMDD}-{SEQ3}', qrTpl: 'SN={SN};PN={PN};NO={NO}',
   w: 50, h: 25, qrmm: 18, pt: 6.5, ecl: 'M', mode: 'roll', margin: 8, gap: 2, edge: 0, rot: '0', pageAuto: false,
-  snUnder: false, border: false, qrOnly: false,
+  snUnder: false, border: false, qrOnly: false, textOnly: false,
   logoMode: 'none', logoH: 4, qrLogo: false, qrLogoPct: 22, qrLogoSrc: 'icon',
 };
 const LS_LOGO = 'toola_qrlabel_logo';
@@ -146,22 +146,22 @@ function fillPresetSelect() {
 }
 // select the preset matching the current form values, else "custom"
 function syncPreset() {
-  const i = allPresets().findIndex(p => p.w === cfg.w && p.h === cfg.h && p.qrmm === cfg.qrmm && p.pt === cfg.pt && p.qrOnly === !!cfg.qrOnly);
+  const i = allPresets().findIndex(p => p.w === cfg.w && p.h === cfg.h && p.qrmm === cfg.qrmm && p.pt === cfg.pt && p.qrOnly === !!cfg.qrOnly && !!p.textOnly === !!cfg.textOnly);
   $('sizePreset').value = i < 0 ? '' : String(i);
   $('btnDelPreset').style.display = i >= BUILTIN_PRESETS.length ? '' : 'none';
 }
 function applyPreset() {
   const p = allPresets()[Number($('sizePreset').value)];
   if (!p || $('sizePreset').value === '') return;
-  $('w').value = p.w; $('h').value = p.h; $('qrmm').value = p.qrmm; $('pt').value = p.pt; $('qrOnly').checked = p.qrOnly;
+  $('w').value = p.w; $('h').value = p.h; $('qrmm').value = p.qrmm; $('pt').value = p.pt; $('qrOnly').checked = p.qrOnly; $('textOnly').checked = !!p.textOnly;
 }
 function savePreset() {
   fromForm();
-  const def = `${cfg.w} × ${cfg.h} mm${cfg.qrOnly ? '（只 QR）' : ''}`;
+  const def = `${cfg.w} × ${cfg.h} mm${cfg.qrOnly ? '（只 QR）' : cfg.textOnly ? '（只文字）' : ''}`;
   const name = prompt('常用尺寸名稱（例如：客戶A 銘牌）', def);
   if (!name) return;
   userPresets = userPresets.filter(p => p.name !== name.trim());
-  userPresets.push({ name: name.trim(), w: cfg.w, h: cfg.h, qrmm: cfg.qrmm, pt: cfg.pt, qrOnly: !!cfg.qrOnly });
+  userPresets.push({ name: name.trim(), w: cfg.w, h: cfg.h, qrmm: cfg.qrmm, pt: cfg.pt, qrOnly: !!cfg.qrOnly, textOnly: !!cfg.textOnly });
   saveJSON(LS_PRESETS, userPresets);
   fillPresetSelect(); syncPreset();
 }
@@ -205,8 +205,8 @@ function build() {
     const errs = [];
     const e = checkSN(v.SN); if (e) errs.push(e);
     if (seq > 99999) errs.push('流水號超過 99999');
-    if (/\{[A-Z]+\d*\}/.test(v.SN + v.NO + qr)) errs.push('樣板有不認得的變數');
-    if (!qr.includes(v.SN)) errs.push('QR 內容沒有包含 SN');
+    if (/\{[A-Z]+\d*\}/.test(v.SN + v.NO + (cfg.textOnly ? '' : qr))) errs.push('樣板有不認得的變數');
+    if (!cfg.textOnly && !qr.includes(v.SN)) errs.push('QR 內容沒有包含 SN');
     out.push({ seq, sn: v.SN, no: v.NO, qr, lines: cfg.lines.split(/\r?\n/).map(l => fill(l, v, seq)), errs });
   }
   return out;
@@ -245,7 +245,17 @@ function headerHtml() {
   const co = !useLogo || cfg.logoMode === 'both' ? `<span class="co">${esc(cfg.company)}</span>` : '';
   return `<div class="hd${useLogo ? ' haslogo' : ''}"><span class="brand">${img}${co}</span><span class="url">${esc(cfg.url)}</span></div>`;
 }
+function linesHtml(lines) {
+  return lines.map(l => `<div class="ln">${l.split(' ').map(w => `<span class="w">${esc(w)}</span>`).join(' ')}</div>`).join('');
+}
 function labelHtml(it) {
+  if (cfg.textOnly) {   // no QR: text uses the whole label, SN (if ticked) is the last line
+    it.modules = 0; it.cover = 0;
+    const c = ['label', 'textonly', it.errs.length ? 'bad' : '', cfg.border ? 'bordered' : ''].join(' ');
+    return `<div class="${c}" style="width:${cfg.w}mm;height:${cfg.h}mm;font-size:${cfg.pt}pt" title="${esc(it.sn)}">
+<div class="txt">${headerHtml()}
+${linesHtml(cfg.snUnder ? it.lines.concat('SN: ' + it.sn) : it.lines)}</div></div>`;
+  }
   let qr = { n: 0, svg: '<div style="color:#c62828">QR 錯誤</div>' };
   try { qr = qrSvg(it.qr, cfg.qrmm); } catch (e) { it.errs.push('QR 內容太長，放不進 QR code'); }
   it.modules = qr.n; it.cover = qr.cover || 0;
@@ -254,7 +264,7 @@ function labelHtml(it) {
   if (cfg.qrOnly) return `<div class="${cls}" style="width:${cfg.w}mm;height:${cfg.h}mm;font-size:${cfg.pt}pt" title="${esc(it.qr)}">${qrBox}</div>`;
   return `<div class="${cls}" style="width:${cfg.w}mm;height:${cfg.h}mm;font-size:${cfg.pt}pt" title="${esc(it.qr)}">
 <div class="txt">${headerHtml()}
-${it.lines.map(l => `<div class="ln">${l.split(' ').map(w => `<span class="w">${esc(w)}</span>`).join(' ')}</div>`).join('')}</div>
+${linesHtml(it.lines)}</div>
 <div class="qr">${qr.svg}${cfg.snUnder ? `<div class="snu">${esc(it.sn)}</div>` : ''}</div></div>`;
 }
 
@@ -337,7 +347,7 @@ function render() {
     info.className = 'hint' + (mod < 0.25 ? ' warn' : '');
     if (mod < 0.25) info.textContent += '（太小，建議加大 QR 或縮短內容）';
   }
-  if (cfg.qrLogo) {
+  if (cfg.qrLogo && !cfg.textOnly) {
     const inf = $('info');
     const ci = qrCenterImg();
     if (!ci) { inf.textContent += '｜QR 中間 Logo：請先上傳方形圖示或 Logo'; inf.className = 'hint warn'; }
@@ -351,7 +361,7 @@ function render() {
     }
   }
   const room = cfg.qrOnly ? Math.min(cfg.w, cfg.h) - (cfg.snUnder ? 2.5 : 0) : cfg.h - 2;
-  if (cfg.qrmm > room) { $('info').textContent += '｜QR 比標籤高'; $('info').className = 'hint warn'; }
+  if (!cfg.textOnly && cfg.qrmm > room) { $('info').textContent += '｜QR 比標籤高'; $('info').className = 'hint warn'; }
   if (pageW > PRINTER_MAX_W) {
     $('info').textContent += `｜頁寬 ${pageW} mm 超過標籤機最大列印寬度 ${PRINTER_MAX_W} mm（TSC TTP-345），右側會被切掉，請縮小標籤寬、間距或留白`;
     $('info').className = 'hint warn';
@@ -376,7 +386,7 @@ function warnSmallText() {
   const info = $('info');
   info.textContent = info.textContent.replace(/｜最小的字只有[^｜]*/, '');
   if (!minPt || minPt >= MIN_PRINT_PT) return;
-  info.textContent += `｜最小的字只有 ${minPt.toFixed(1)} pt，標籤機可能印不清楚（建議 ${MIN_PRINT_PT} pt 以上）：請清空網址、縮短內文或縮小 QR`;
+  info.textContent += `｜最小的字只有 ${minPt.toFixed(1)} pt，標籤機可能印不清楚（建議 ${MIN_PRINT_PT} pt 以上）：請清空網址、縮短內文${cfg.textOnly ? '或調大文字大小' : '或縮小 QR'}`;
   info.className = 'hint warn';
 }
 
@@ -621,6 +631,9 @@ $('btnTplDel').onclick = tplDelete;
 $('btnTplExport').onclick = tplExport;
 $('tplFile').addEventListener('change', e => { tplImport(e.target.files[0]); e.target.value = ''; });
 fillPresetSelect();
+// the two "only" options exclude each other (before the generic render listener)
+$('qrOnly').addEventListener('input', () => { if ($('qrOnly').checked) $('textOnly').checked = false; });
+$('textOnly').addEventListener('input', () => { if ($('textOnly').checked) $('qrOnly').checked = false; });
 $('sizePreset').addEventListener('input', applyPreset);   // must run before the generic render listener
 $('btnSavePreset').onclick = savePreset;
 $('btnDelPreset').onclick = delPreset;
